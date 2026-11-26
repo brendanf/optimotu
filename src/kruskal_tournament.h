@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <condition_variable>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <numeric>
 #include <vector>
@@ -164,6 +166,44 @@ inline void mst_write_threshold_row(
   }
 }
 
+// One link from each non-representative sequence to its cluster id at the
+// first threshold where that id changes. Sequence-major layout:
+// membership[seq * m + threshold].
+inline std::vector<MstEdge> mst_edges_from_membership(
+    const int *membership,
+    j_t n,
+    d_t m)
+{
+  std::vector<MstEdge> edges;
+  if (membership == nullptr || n < 2 || m < 1)
+  {
+    return edges;
+  }
+  edges.reserve(static_cast<std::size_t>(n - 1));
+  for (j_t seq = 1; seq < n; ++seq)
+  {
+    const std::size_t base =
+        static_cast<std::size_t>(seq) * static_cast<std::size_t>(m);
+    if (membership[base + static_cast<std::size_t>(m - 1)] ==
+        static_cast<int>(seq))
+    {
+      continue;
+    }
+    std::size_t i = base;
+    while (membership[i] == static_cast<int>(seq))
+    {
+      ++i;
+    }
+    const j_t rep = static_cast<j_t>(membership[i]);
+    if (rep >= n || rep == seq)
+    {
+      continue;
+    }
+    edges.push_back(MstEdge{rep, seq, static_cast<d_t>(i - base)});
+  }
+  return edges;
+}
+
 #ifdef OPTIMOTU_R
 inline Rcpp::List mst_as_hclust(
     const std::vector<MstEdge> &mst,
@@ -203,6 +243,7 @@ inline Rcpp::List mst_as_hclust(
     return x;
   };
   int row = 0;
+  double highest = 0.0;
   std::vector<MstEdge> edges = mst;
   std::sort(edges.begin(), edges.end());
   for (MstEdge e : edges)
@@ -210,6 +251,12 @@ inline Rcpp::List mst_as_hclust(
     if (row >= static_cast<int>(n) - 1)
     {
       break;
+    }
+    // bin >= m is outside the threshold grid. inverse(m) is dmax, so
+    // treating it as a real join would glue components at the last cut.
+    if (e.bin >= dconv.m)
+    {
+      continue;
     }
     j_t a = find(e.u);
     j_t b = find(e.v);
@@ -220,6 +267,10 @@ inline Rcpp::List mst_as_hclust(
     merge(row, 0) = label[a];
     merge(row, 1) = label[b];
     height[row] = dconv.inverse(e.bin);
+    if (height[row] > highest)
+    {
+      highest = height[row];
+    }
     if (rank[a] < rank[b])
     {
       parent[a] = b;
@@ -255,7 +306,11 @@ inline Rcpp::List mst_as_hclust(
     j_t rb = find(other);
     merge(row, 0) = label[ra];
     merge(row, 1) = label[rb];
-    height[row] = 1.0;
+    // Strictly above dmax and any real join, so cuts at the
+    // threshold grid keep components that never joined apart.
+    const double top = std::max(dconv.dmax, highest);
+    height[row] = std::nextafter(
+        top, std::numeric_limits<double>::infinity());
     parent[rb] = ra;
     label[ra] = row + 1;
     ++row;

@@ -8,6 +8,7 @@
 #include <fstream>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <string>
 // [[Rcpp::plugins(cpp11)]]
 // [[Rcpp::depends(RcppThread)]]
@@ -808,139 +809,145 @@ void ClusterTree::write_threshold_row(d_t t, int *dest) const
 template<int verbose, int test>
 Rcpp::List ClusterTreeImpl<verbose, test>::as_hclust(const Rcpp::CharacterVector &seqnames) const {
   std::shared_lock<std::shared_timed_mutex> lock(this->mutex);
-  Rcpp::IntegerMatrix merge(this->n - 1, 2);
-  Rcpp::NumericVector height(this->n-1);
-  Rcpp::IntegerVector order(this->n);
-  if constexpr (verbose >= 1) {
-    OPTIMOTU_CERR << "making cluster/distance pairs" << std::endl;
-  }
-  // depths and indices of the valid clusters
-  std::vector<std::pair<d_t, cluster*>> cluster_dj;
-  for (cluster *c = this->pool0; c < this->poolend; ++c) {
-    if constexpr (verbose >= 2) {
-      OPTIMOTU_CERR << "adding cluster " << c << " at depth " << c->min_d << std::endl;
+  const int n_seq = static_cast<int>(this->n);
+  Rcpp::IntegerMatrix merge(std::max(0, n_seq - 1), 2);
+  Rcpp::NumericVector height(std::max(0, n_seq - 1));
+  Rcpp::IntegerVector order(std::max(0, n_seq));
+  if (n_seq <= 1)
+  {
+    if (n_seq == 1)
+    {
+      order[0] = 1;
     }
-    if (c->allocated) cluster_dj.emplace_back(c->min_d, c);
+    Rcpp::List out;
+    out["merge"] = merge;
+    out["height"] = height;
+    out["order"] = order;
+    out["labels"] = seqnames;
+    out["method"] = "single";
+    out.attr("class") = "hclust";
+    return out;
   }
   if constexpr (verbose >= 1) {
-    OPTIMOTU_CERR << "sorting cluster/distance pairs" << std::endl;
+    OPTIMOTU_CERR << "exporting hclust for " << n_seq
+                  << " sequences" << std::endl;
   }
-  std::sort(cluster_dj.begin(), cluster_dj.end());
-  if constexpr (verbose >= 1) {
-    OPTIMOTU_CERR << "finished sorting cluster/distance pairs" << std::endl;
+  // Tips are allocated with first_child == nullptr. Only internal nodes
+  // with at least two children are merges.
+  std::vector<cluster *> nodes;
+  nodes.reserve(static_cast<std::size_t>(n_seq));
+  for (cluster *c = this->node0; c < this->nodeend; ++c)
+  {
+    if (!c->allocated || c->first_child == nullptr ||
+        c->first_child->next_sib == nullptr)
+    {
+      continue;
+    }
+    nodes.push_back(c);
   }
-  size_t row = 0; // 1-indexed for R
-  auto merge1 = merge.begin(); // first column of merge
-  auto merge2 = merge1 + this->n - 1; // second column of merge
-  auto h = height.begin();
-  std::map<cluster*, int> row_key; // maps cluster to row number
-  std::vector<cluster*> parentless; //keep track of clusters with no parent
-  for (auto cli : cluster_dj) {
-    if constexpr (verbose >= 2) {
-      OPTIMOTU_CERR << "processing cluster " << cli.second
-                    << " at depth " << cli.first << std::endl;
+  std::sort(nodes.begin(), nodes.end(), [](const cluster *a, const cluster *b)
+            {
+    if (a->min_d != b->min_d) {
+      return a->min_d < b->min_d;
     }
-    cluster *c = cli.second;
-    cluster *child_c = c->first_child;
-    cluster *next_c = child_c->next_sib;
-    cluster *left = child_c;
-    bool first_pass = TRUE;
-    do {
-      if (left - this->pool0 < this->n && first_pass) {
-        if constexpr (verbose >= 2) {
-          OPTIMOTU_CERR << "left child = " << (int)(this->pool0 - left - 1) << std::endl;
-        }
-        *merge1 = (int)(this->pool0 - left - 1);
-      } else if (first_pass) {
-        if constexpr (verbose >= 2) {
-          OPTIMOTU_CERR << "left child = " << row_key[child_c] << std::endl;
-        }
-        *merge1 = row_key[child_c];
-      } else {
-        if constexpr (verbose >= 2) {
-          OPTIMOTU_CERR << "left child = " << row << std::endl;
-        }
-        *merge1 = row; //not incremented yet; this is the previous row
-      }
-      if (next_c - this->pool0 < this->n) {
-        if constexpr (verbose >= 2) {
-          OPTIMOTU_CERR << "right child = " << (int)(this->pool0 - next_c - 1) << std::endl;
-        }
-        *merge2 = (int)(this->pool0 - next_c - 1);
-      } else {
-        if constexpr (verbose >= 2) {
-          OPTIMOTU_CERR << "right child = " << row_key[next_c] << std::endl;
-        }
-        *merge2 = row_key[next_c];
-      }
-      if constexpr (verbose >= 2) {
-        OPTIMOTU_CERR << "height = " << dconv.inverse(c->min_d) << std::endl;
-      }
-      *h = dconv.inverse(c->min_d);
-      // go to the next row
-      merge2++;
-      merge1++;
-      h++;
-      row++;
-      first_pass = FALSE;
-      child_c = next_c;
-      next_c = child_c->next_sib;
-    } while (next_c != nullptr);
-    if (c->parent == nullptr) parentless.push_back(cli.second);
-    if constexpr (verbose >= 2) {
-      OPTIMOTU_CERR << "finished processing cluster " << cli.second << " at row " << row << std::endl;
-    }
+    return a < b; });
 
-    row_key[cli.second] = row;
-  }
-  if constexpr (verbose >= 1) {
-    OPTIMOTU_CERR << "finished processing clusters" << std::endl;
-  }
-  // find parentless singletons
-  for (cluster * c = this->tip0; c < this->tipend; c++) {
+  const std::size_t pool_n =
+      static_cast<std::size_t>(this->poolend - this->pool0);
+  // 1-based merge row that formed each internal node. 0 means unset.
+  std::vector<int> row_of(pool_n, 0);
+  int row = 0;
+  double highest = 0.0;
+  std::vector<cluster *> roots;
+  roots.reserve(nodes.size() + static_cast<std::size_t>(n_seq));
+
+  auto id_of = [&](const cluster *ch) -> int
+  {
+    if (ch < this->tipend)
+    {
+      return -static_cast<int>(ch - this->pool0) - 1;
+    }
+    const int id = row_of[static_cast<std::size_t>(ch - this->pool0)];
+    if (id == 0)
+    {
+      OPTIMOTU_STOP("hclust export: cluster child has no merge row");
+    }
+    return id;
+  };
+  auto emit = [&](int left, int right, double h)
+  {
+    if (row >= n_seq - 1)
+    {
+      OPTIMOTU_STOP("hclust export: too many merges");
+    }
+    merge(row, 0) = left;
+    merge(row, 1) = right;
+    height[row] = h;
+    if (h > highest)
+    {
+      highest = h;
+    }
+    ++row;
+    return row;
+  };
+
+  for (cluster *c : nodes)
+  {
+    cluster *sib = c->first_child->next_sib;
+    int left = id_of(c->first_child);
+    int formed = 0;
+    int guard = 0;
+    while (sib != nullptr)
+    {
+      if (++guard > n_seq)
+      {
+        OPTIMOTU_STOP("hclust export: cycle in cluster children");
+      }
+      formed = emit(left, id_of(sib), this->dconv.inverse(c->min_d));
+      left = formed;
+      sib = sib->next_sib;
+    }
+    if (formed == 0)
+    {
+      OPTIMOTU_STOP("hclust export: cluster has no sibling merge");
+    }
+    row_of[static_cast<std::size_t>(c - this->pool0)] = formed;
     if (c->parent == nullptr) {
-      parentless.push_back(c);
+      roots.push_back(c);
     }
   }
-  if (parentless.size() > 1) {
-    if constexpr (verbose >= 1) {
-      OPTIMOTU_CERR << "adding dummy parent for parentless clusters" << std::endl;
-    }
-    int left;
-    if (parentless[0] < this->tipend) {
-      left = (int)(this->pool0 - parentless[0] - 1);
-    } else {
-      left = row_key[parentless[0]];
-    }
-    for (size_t i = 1; i < parentless.size(); i++) {
-      int right;
-      if (parentless[i] < this->tipend) {
-        right = (int)(this->pool0 - parentless[i] - 1);
-      } else {
-        right = row_key[parentless[i]];
-      }
-      if constexpr (verbose >= 2) {
-        OPTIMOTU_CERR << "left child = " << left << std::endl;
-      }
-      *(merge1++) = left;
-      if constexpr (verbose >= 2) {
-        OPTIMOTU_CERR << "right child = " << right << std::endl;
-      }
-      *(merge2++) = right;
-      *(h++) = 1;
-      row++;
-      left = row;
-    }
-    if constexpr (verbose >= 1) {
-      OPTIMOTU_CERR << "finished adding parentless clusters" << std::endl;
+  for (cluster *c = this->tip0; c < this->tipend; ++c)
+  {
+    if (c->parent == nullptr)
+    {
+      roots.push_back(c);
     }
   }
-  j_t i = 0;
-  for (cluster * c : parentless) {
-    if constexpr (verbose >= 2) {
-      OPTIMOTU_CERR << "calculating ordering for parentless cluster " << c->id << std::endl;
+  if (roots.size() > 1)
+  {
+    // Strictly above dmax and any real join, so cuts at the
+    // threshold grid keep components that never joined apart.
+    const double top = std::max(this->dconv.dmax, highest);
+    const double h = std::nextafter(
+        top, std::numeric_limits<double>::infinity());
+    int left = id_of(roots[0]);
+    for (std::size_t i = 1; i < roots.size(); ++i)
+    {
+      left = emit(left, id_of(roots[i]), h);
     }
-    i = hclust_ordering(c, i, order);
+  }
+  if (row != n_seq - 1)
+  {
+    OPTIMOTU_STOP("hclust export: merge count does not match cluster size");
+  }
+  int filled = 0;
+  for (cluster *c : roots)
+  {
+    filled = hclust_ordering(c, filled, order);
+  }
+  if (filled != n_seq)
+  {
+    OPTIMOTU_STOP("hclust export: leaf order does not cover every sequence");
   }
 
   Rcpp::List out;

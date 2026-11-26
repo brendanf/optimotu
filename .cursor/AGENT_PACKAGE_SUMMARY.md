@@ -177,6 +177,15 @@ Native code:
     `write_to_matrix()`, `write_threshold_row()`, and `as_hclust()`.
     Tiles missing a subset submit an empty leaf. MCA subset
     `finalize()` is serial (`wait()` on the tournament).
+  - `output_type = "hclust"` builds a `stats::hclust` tree.
+    Tree export walks internal nodes only; tips are allocated with
+    `first_child == nullptr` and are not merges. Matrix and index
+    export reads the sequence-major membership matrix
+    (`seq * m + threshold`) as an MST. SLINK exports its pointer
+    edges, skipping the self-link root and links at `Lambda >= m`.
+    Components that never join are linked strictly above `dmax` and
+    any real join height, so `cutree()` on the threshold grid matches
+    the cluster matrix.
   - `MultipleClusterAlgorithm` pair updates use per-sequence routes
     `(subset, local index)` and intersect those lists. Tile children
     store shard-local indices, so `apply_pair` calls `apply_local`
@@ -286,6 +295,10 @@ explicitly requests API changes.
 - `test-seq_cluster_parallel.R` now includes larger (~25 sequence) synthetic
   correctness coverage (including `clust_tree`, `clust_slink`, and parallel
   modes), plus backend distance consistency checks for close pairs.
+- `test-seq_cluster_hclust.R` checks `output_type = "hclust"` for
+  `clust_tree()`, `clust_slink()`, `clust_index()`, and `clust_matrix()`,
+  including the single-thread tree path that used to segfault on tips.
+  `cutree()` at the threshold grid must match `output_type = "matrix"`.
 - `test-seq_cluster_multi.R` checks that clustering several overlapping
   subsets in one `seq_cluster()` call matches clustering each subset on its
   own, including crossing (non-nested) subsets, `parallel_merge()`, and

@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2025 Brendan Furneaux <brendan.furneaux@gmail.com>
 // SPDX-License-Identifier: MIT
 
-#include <deque>
-#include <array>
 #include <cstring>
 #include "ClusterIndexedMatrix.h"
+#include "kruskal_tournament.h"
 #include "optimotu.h"
 
 template <class A, int V>
@@ -671,90 +670,16 @@ void ClusterIndexedMatrix<A, V>::write_threshold_row(d_t t, int *dest) const
 
 #ifdef OPTIMOTU_R
 
-struct FwdOrderElement {
-  FwdOrderElement * next;
-  int i;
-};
-
-// This implementation is copied from ClusterMatrix;
-// It would probably be possible to do something faster using the
 template <class A, int V>
 Rcpp::List ClusterIndexedMatrix<A, V>::as_hclust(
     const Rcpp::CharacterVector &seqnames
 ) const {
-  // output objects
-  Rcpp::IntegerMatrix merge(this->n - 1, 2);
-  Rcpp::NumericVector height(this->n-1);
-  Rcpp::IntegerVector order(this->n);
-
-  // keep track of which cluster the active tips are in at each stage of clustering
-  std::vector<int> clust_id;
-  // ordering of later tips in the same cluster
-  std::vector<FwdOrderElement> ordering;
-  // last element of each cluster (forward_list does not know this)
-  std::vector<FwdOrderElement*> last;
-  clust_id.reserve(this->n);
-  ordering.reserve(this->n);
-  last.reserve(this->n);
-  // which tips are still "active"
-  std::array<std::deque<int>, 2> remaining;
-  // keep two versions
-  int this_remaining = 0, next_remaining = 1;
-  for (int i = 0; i < (int)n;) {
-    remaining[this_remaining].push_back(i);
-    ++i;
-    clust_id.push_back(-i);
-    ordering.push_back({NULL, i});
-    last.push_back(&ordering.back());
-  }
-  int last_clust = 0;
+  std::vector<MstEdge> edges;
   {
     std::shared_lock<std::shared_timed_mutex> lock(this->mutex);
-    for (j_t j = 0; j < this->m * this->n; j += this->n) {
-      double d = this->dconv.inverse(j);
-      for (int i : remaining[this_remaining]) {
-        int clust = this->ca[j+i];
-        if (clust == i) {
-          remaining[next_remaining].push_back(i);
-        } else {
-          merge(last_clust, 0) = clust_id[i];
-          merge(last_clust, 1) = clust_id[clust];
-          height[last_clust] = d;
-          last[clust]->next = &ordering[i];
-          last[clust] = last[i];
-          clust_id[clust] = ++last_clust;
-        }
-        remaining[this_remaining].pop_front();
-      }
-      next_remaining++;
-      next_remaining %= 2;
-      this_remaining++;
-      this_remaining %= 2;
-    }
+    edges = mst_edges_from_membership(this->ca, this->n, this->m);
   }
-  int j = 0;
-  for (int i : remaining[this_remaining]) {
-    if (i > 0) {
-      merge(last_clust, 0) = i;
-      merge(last_clust, 1) = clust_id[0];
-      height[last_clust] = 1.0;
-      clust_id[0] = ++last_clust;
-    }
-    FwdOrderElement * e = &ordering[i];
-    while (e != NULL) {
-      order[j] = e->i;
-      ++j;
-      e = e->next;
-    }
-  }
-  Rcpp::List out;
-  out["merge"] = merge;
-  out["height"] = height;
-  out["order"] = order;
-  out["labels"] = seqnames;
-  out["method"] = "single";
-  out.attr("class") = "hclust";
-  return out;
+  return mst_as_hclust(edges, this->n, this->dconv, seqnames);
 }
 #endif // OPTIMOTU_R
 

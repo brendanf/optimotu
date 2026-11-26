@@ -278,85 +278,34 @@ void ClusterSLINK<verbose>::write_threshold_row(d_t t, int *dest) const
 
 #ifdef OPTIMOTU_R
 
-struct RevOrderElement {
-  RevOrderElement * prev;
-  int i;
-};
-
 template <int verbose>
 Rcpp::List ClusterSLINK<verbose>::as_hclust(const Rcpp::CharacterVector &seqnames) const
 {
+  std::shared_lock<std::shared_timed_mutex> lock(this->mutex);
   if (tourney_.prepared())
   {
-    std::shared_lock<std::shared_timed_mutex> lock(this->mutex);
     return mst_as_hclust(tourney_.mst(), this->n, this->dconv, seqnames);
   }
-  std::shared_lock<std::shared_timed_mutex> lock(this->mutex);
-  Rcpp::IntegerMatrix merge(this->n - 1, 2);
-  Rcpp::NumericVector height(this->n-1);
-  Rcpp::IntegerVector order(this->n);
-
-  // keep track of which cluster the active tips are in at each stage of clustering
-  std::vector<int> clust_id;
-  // ordering of earlier tips in the same cluster
-  std::vector<RevOrderElement> ordering;
-  // first element of each cluster (reverse_list does not know this)
-  std::vector<RevOrderElement*> first;
-  clust_id.reserve(this->n);
-  ordering.reserve(this->n);
-  first.reserve(this->n);
-
-  std::vector<std::tuple<d_t, j_t, j_t>> slink_merge;
-  slink_merge.reserve(this->n);
-  int last_clust = 0;
+  std::vector<MstEdge> edges;
+  if (slink)
   {
-    for (int i = 0; i < (int)n;) {
-      slink_merge.emplace_back(slink->Lambda[i], -i, -slink->Pi[i]);
-      ++i;
-      clust_id.push_back(-i);
-      ordering.push_back({NULL, i});
-      first.push_back(&ordering.back());
-    }
-    std::sort(slink_merge.begin(), slink_merge.end());
-
-    for (const auto &c : slink_merge)
+    if (this->n > 1)
     {
-      double d = this->dconv.inverse(std::get<0>(c));
-      j_t i = -std::get<1>(c);
-      j_t j = -std::get<2>(c);
-      merge(last_clust, 0) = clust_id[i];
-      merge(last_clust, 1) = clust_id[j];
-      height[last_clust] = d;
-      first[j]->prev = &ordering[i];
-      first[j] = first[i];
-      clust_id[j] = ++last_clust;
+      edges.reserve(static_cast<std::size_t>(this->n - 1));
     }
-  }
-  int j = 0;
-  for (j_t i = 0; i < this->n - 1; ++i) {
-    if (i + (int)clust_id[i] == 1) {
-      merge(last_clust, 0) = clust_id[i];
-      merge(last_clust, 1) = clust_id[this->n - 1];
-      height[last_clust] = 1.0;
-      clust_id[this->n - 1] = ++last_clust;
-
-      RevOrderElement * e = &ordering[i];
-      while (e != NULL) {
-        order[j] = e->i;
-        ++j;
-        e = e->prev;
+    for (j_t i = 0; i < this->n; ++i)
+    {
+      // Pi[i] == i is the SLINK root. Lambda >= m never joins inside
+      // the threshold grid (Lambda is initialized to m).
+      if (slink->Pi[i] >= this->n || slink->Pi[i] == i ||
+          slink->Lambda[i] >= this->m)
+      {
+        continue;
       }
+      edges.push_back(MstEdge{i, slink->Pi[i], slink->Lambda[i]});
     }
   }
-
-  Rcpp::List out;
-  out["merge"] = merge;
-  out["height"] = height;
-  out["order"] = order;
-  out["labels"] = seqnames;
-  out["method"] = "single";
-  out.attr("class") = "hclust";
-  return out;
+  return mst_as_hclust(edges, this->n, this->dconv, seqnames);
 }
 #endif // OPTIMOTU_R
 
