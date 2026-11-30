@@ -1,5 +1,8 @@
 # optimotu development version
 
+* Give a more informative error when attempting to use usearch 12 in
+  for `dist_usearch()` or `seq_cluster_usearch()`. Usearch 12 is still not
+  supported, because it lacks the `-calc_distmx` command.
 * Fix segfault for some clustering methods when using `output_type = "hclust"`.
 * Revert to previous Hamming algorithm on non-AVX platforms.
 * Reject duplicate sequence IDs before name-keyed clustering. Duplicate

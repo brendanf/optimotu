@@ -313,9 +313,21 @@ do_usearch_singlelink <- function(
   } else {
     usearch_ncpu <- 1L
   }
-  if (system2(usearch, "-version", stdout = NULL, stderr = NULL) != 0) {
-    stop("usearch could not be found at path: ", usearch)
+  # check the usearch version
+  # v12 has weird command line parsing that errors without an argument to
+  # -version, so we need to add an empty string
+  usearch_version <-
+    system2(usearch, stdout = TRUE, stderr = NULL)
+  status <- attr(usearch_version, "status")
+  if (!is.null(status) && status != 0L) {
+    stop("usearch could not be run with at path: ", usearch)
   }
+  usearch_version <- sub("usearch v([0-9.]+).*", "\\1", usearch_version[1])
+  usearch_version <- numeric_version(usearch_version)
+  if (usearch_version >= "12.0.0" || usearch_version < "8.0.0") {
+    stop("dist_usearch requires usearch version between 8.0.0 and 11.x")
+  }
+
   system2(usearch, args, wait = FALSE)
   if (is.list(which)) {
     distmx_cluster(
